@@ -212,7 +212,7 @@ function startRace() {
     onPlan: (swarm, change) => {
       hud.swarmPlan(swarm);
       if (change.attackStarted) {
-        hud.flash("PACK ATTACK!", 1500, "bad");
+        hud.flash("PACK STRIKE!", 1500, "bad");
         sound.beep(660, 0.25);
       } else if (change.formationChanged) {
         hud.ticker(swarm.plan.formation === "box" ? "SWARM: THE PACK IS BOXING YOU IN" : "SWARM: THE PACK IS HUNTING YOU");

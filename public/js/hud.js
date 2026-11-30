@@ -325,7 +325,7 @@ export class Hud {
     const plan = swarm.plan;
     const remaining = plan.attackUntil - this.race.time;
     if (remaining > 0) {
-      this.el.swarmVotes.textContent = `PACK ATTACK · ${remaining.toFixed(1)} s`;
+      this.el.swarmVotes.textContent = `PACK STRIKE · ${remaining.toFixed(1)} s`;
       this.el.swarmQuorumFill.style.width = "100%";
     } else {
       const p = plan.attackP === null ? "" : ` · strike p=${plan.attackP.toFixed(2)}`;
@@ -372,7 +372,7 @@ export class Hud {
     const nearestM = Math.min(...chasers.map((c) => Math.abs(race.deltaZ(race.player, c) * M_PER_UNIT)));
     if (swarm.attackActive) {
       el.className = "hud-hunt strike";
-      el.textContent = "⚡ PACK ATTACK";
+      el.textContent = "⚡ PACK STRIKE!";
     } else if (boxing.length >= 2) {
       el.className = "hud-hunt boxed";
       el.textContent = `📦 BOXED IN · ${boxing.length} around you`;

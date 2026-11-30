@@ -82,9 +82,10 @@ Tick **Rival swarm** on the start menu, open `/?swarm`, or press **T** mid-race,
 - **Box you in.** Within 60 m, rivals take places around you: one in front holds you up in your line, one on each side,
   one behind in your slipstream. Each holds its place by matching your speed.
 - **Strike.** Once two rivals are in place and the team's `noul` says go, the pack attacks: it squeezes you for 1.5 s,
-  then the flanks surge past with nitro. Then it regroups for 8 s. Your nitro is your way out: the pack can't match
-  it. The hunt starts 8 s after the start, and the rival in front holds you up by sitting in your line, never by
-  braking in front of you.
+  then the flanks surge past with nitro. The HUD announces each strike with a large **PACK STRIKE!** message, a
+  pulsing banner and a beep. Then it regroups for 8 s. Your nitro is your way out: the pack can't match it. The hunt
+  starts 8 s after the start, and the rival in front holds you up by sitting in your line, never by braking in front
+  of you.
 - **One call for the pack, with the map.** Each pack call sends a picture of the race map (the circuit, and a radar of
   the road 60 m around you, with far-off hunters as arrows at the edge) with the running order.
   Microsoft-Decision-1.1 picks the formation (keep hunting, or box you in), a job for each rival near you or just
