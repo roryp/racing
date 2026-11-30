@@ -15,6 +15,7 @@ import {
   MAX_SPEED,
   PLAYER_Z,
   ROAD_WIDTH,
+  ROLES,
   SEGMENT_LENGTH,
   WIDTH,
 } from "./config.js";
@@ -77,7 +78,7 @@ export class Renderer {
    * @param {object} view.parallax background offsets
    * @param {number} view.time seconds, for animation
    * @param {number} view.shake screen shake in px
-   * @param {boolean} view.labels draw AI maneuver tags above rivals
+   * @param {boolean} view.labels draw AI maneuver (or swarm job) tags above rivals
    */
   render(view) {
     const { ctx, track } = this;
@@ -318,7 +319,9 @@ export class Renderer {
 
   drawTag(rect, car) {
     const { ctx } = this;
-    const maneuver = MANEUVERS[car.brain?.maneuver] ?? null;
+    // In swarm mode the tag shows the rival's team job while it is carrying it out.
+    const job = car.swarm?.live && car.swarm.role !== "free" ? ROLES[car.swarm.role] : null;
+    const maneuver = job ?? MANEUVERS[car.brain?.maneuver] ?? null;
     const text = `${car.name.toUpperCase()}${maneuver ? ` · ${maneuver.tag}` : ""}${car.nitroTime > 0 ? " ⚡" : ""}`;
     const size = Math.max(10, Math.min(16, rect.w * 0.1));
     ctx.save();

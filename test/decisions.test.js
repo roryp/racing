@@ -57,7 +57,7 @@ describe("createDecisionsClient", () => {
     assert.equal(calls[0].init.method, "POST");
     assert.equal(calls[0].init.headers.Authorization, "Bearer tok");
     assert.deepEqual(JSON.parse(calls[0].init.body), {
-      model: "decision-1-dz",
+      model: "decision-11-dz",
       state: "hello",
       questions: {
         nitro: { type: "noul", instructions: "Fire?" },
@@ -110,6 +110,19 @@ describe("createDecisionsClient", () => {
       assert.equal(err.message, "Bad token");
       return true;
     });
+  });
+
+  it("sends image assets with the state and reports Foundry's error detail", async () => {
+    const detail = "invalid image request: image assets are not supported by this model";
+    const { impl, calls } = fakeFetch(400, { detail });
+    const client = createDecisionsClient({ endpoint: ENDPOINT, getHeaders: auth(), fetchImpl: impl });
+    const assets = { "map.png": { type: "image", format: "png", data_base64: "iVBORw0KGgo=" } };
+    await assert.rejects(client.create({ input: "Race map: image:map.png", questions: [], assets }), (err) => {
+      assert.equal(err.status, 400);
+      assert.equal(err.message, detail);
+      return true;
+    });
+    assert.deepEqual(JSON.parse(calls[0].init.body).assets, assets);
   });
 
   it("wraps auth failures, network failures and malformed payloads", async () => {

@@ -1,6 +1,6 @@
-// Browser-side calls to our server, which forwards them to Microsoft-Decision-1 on Microsoft Foundry.
+// Browser-side calls to our server, which forwards them to Microsoft-Decision-1.1 on Microsoft Foundry.
 
-const PRICE_PER_INPUT_TOKEN = 0.04 / 1e6; // Microsoft-Decision-1 on Foundry: $0.04 per 1M tokens
+const PRICE_PER_INPUT_TOKEN = 0.046 / 1e6; // Microsoft-Decision-1.1, US Data Zone: $0.046 per 1M input tokens (output is free)
 
 export class DecisionsApi {
   constructor() {
@@ -26,6 +26,10 @@ export class DecisionsApi {
 
   rival(payload) {
     return this.post("/api/rival", payload, 4000);
+  }
+
+  pack(payload) {
+    return this.post("/api/pack", payload, 4000);
   }
 
   steward(payload) {

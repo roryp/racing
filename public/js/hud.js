@@ -1,11 +1,14 @@
 // DOM HUD: race telemetry, minimap, the Pit Wall (live Decisions API answers),
-// the Race Control log and the results/debrief screen.
+// the swarm panel (the rival pack), the Race Control log and the results/debrief screen.
 
-import { MANEUVERS, NITRO_COST, toKmh } from "./config.js";
+import { FORMATIONS, M_PER_UNIT, MANEUVERS, NITRO_COST, RIVALS, ROLES, toKmh } from "./config.js";
+import { BOX_JOBS, QUORUM } from "./swarm.js";
 
 const $ = (id) => document.getElementById(id);
 const PACE_LABELS = ["Conserve", "Race", "Push", "Flat out"];
 const SEVERITY_LABELS = ["Light touch", "Careless", "Dangerous"];
+const MAP_SIZE = 384; // each half of the race map sent to the pack (Decision-1.1 needs at least ~320 px)
+const RADAR_M = 60;
 
 export function formatTime(t) {
   if (t === null || t === undefined || !Number.isFinite(t)) return "--:--.--";
@@ -19,6 +22,47 @@ function escapeHtml(text) {
 }
 
 const pct = (p) => `${Math.round((p ?? 0) * 100)}%`;
+
+function boardText(entry, names) {
+  const rival = names.get(entry.rival) ?? "a rival";
+  switch (entry.kind) {
+    case "player_passed":
+      return `You passed ${rival} on the ${entry.side}`;
+    case "rival_passed":
+      return `${rival} passed you on the ${entry.side}`;
+    case "contact":
+      return `Contact with ${rival}`;
+    case "attack_result":
+      return entry.success ? `Strike worked: ${rival} got past` : "Strike failed";
+    default:
+      return entry.kind;
+  }
+}
+
+function roleNote(car, swarm, race) {
+  const team = car.swarm;
+  if (!team) return "";
+  const bid = Number.isFinite(team.bid) && team.dist ? ` · bid ${team.bid.toFixed(2)}` : "";
+  const m = Math.round(Math.abs(race.deltaZ(race.player, car) * M_PER_UNIT));
+  if (team.role === "free") return `racing for itself${bid}`;
+  if (!team.live) return `getting into position${bid}`;
+  if (swarm.attackActive && BOX_JOBS.includes(team.role)) return `STRIKING · own call skipped${bid}`;
+  switch (team.role) {
+    case "chase":
+      return team.target ? `hunting you in ${team.target.name}'s slipstream · ${m} m back · own call skipped` : `hunting you · ${m} m back`;
+    case "wait":
+      return `waiting for you · ${m} m ahead · own call skipped${bid}`;
+    case "cut_off":
+      return `holding you up from the front · own call skipped${bid}`;
+    case "flank_left":
+      return `boxing you in on your left · own call skipped${bid}`;
+    case "flank_right":
+      return `boxing you in on your right · own call skipped${bid}`;
+    case "tail":
+      return `in your slipstream · own call skipped${bid}`;
+  }
+  return bid;
+}
 
 export class Hud {
   constructor(track, api) {
@@ -52,7 +96,22 @@ export class Hud {
       statTokens: $("stat-tokens"),
       statCost: $("stat-cost"),
       legend: $("legend"),
+      swarm: $("swarm"),
+      swarmSrc: $("swarm-src"),
+      swarmFormation: $("swarm-formation"),
+      swarmHold: $("swarm-hold"),
+      swarmDist: $("swarm-dist"),
+      swarmDistLegend: $("swarm-dist-legend"),
+      swarmVotes: $("swarm-votes"),
+      swarmQuorumFill: $("swarm-quorum-fill"),
+      swarmQuorumLine: $("swarm-quorum-line"),
+      swarmBoard: $("swarm-board"),
+      swarmStats: $("swarm-stats"),
+      swarmMap: $("swarm-map"),
+      hunt: $("hud-hunt"),
     };
+    this.swarmBrain = null;
+    this.rivalNames = new Map(RIVALS.map((r) => [r.number, r.name]));
     this.minimapCtx = this.el.minimap.getContext("2d");
     this.minimapBase = this.drawMinimapBase();
     this.cards = new Map();
@@ -67,7 +126,7 @@ export class Hud {
 
   // ---- race setup -----------------------------------------------------------
 
-  setupRace(race) {
+  setupRace(race, { swarm = false } = {}) {
     this.race = race;
     this.el.cars.textContent = race.cars.length;
     this.el.laps.textContent = race.laps;
@@ -86,6 +145,7 @@ export class Hud {
           <span class="persona">${car.personality}</span><span class="cpos">P${car.position}</span>
         </div>
         <div class="maneuver"><span class="m-label">Waiting for first decision…</span><span class="src"></span></div>
+        <div class="role-row" title="Swarm job from the pack decision (choice), won in the role auction"><span class="role-tag">–</span><span class="role-note"></span></div>
         <div class="dist" title="choice: maneuver probabilities"></div>
         <div class="metrics">
           <div class="metric pace" title="score: pace (0 = Conserve … 3 = Flat out)">
@@ -109,8 +169,12 @@ export class Hud {
         nitroFill: card.querySelector(".nitro .fill"),
         nitroThresh: card.querySelector(".nitro .thresh"),
         nitroVal: card.querySelector(".nitro .val"),
+        roleTag: card.querySelector(".role-tag"),
+        roleNote: card.querySelector(".role-note"),
       });
     }
+    this.resetSwarm();
+    this.setSwarm(swarm);
     this.el.lights.className = "lights hidden";
     this.el.center.textContent = "";
     this.el.ticker.className = "ticker hidden";
@@ -135,7 +199,7 @@ export class Hud {
     if (b.source === "api") {
       view.src.className = "src api";
       view.src.textContent = `API ${b.latencyMs ?? "?"} ms`;
-      view.src.title = "Answered by Microsoft-Decision-1";
+      view.src.title = "Answered by Microsoft-Decision-1.1";
     } else {
       view.src.className = `src ${b.error ? "err" : "local"}`;
       view.src.textContent = b.error ? "FALLBACK" : "LOCAL";
@@ -178,6 +242,246 @@ export class Hud {
     this.el.statLatency.textContent = s.calls ? `${this.api.averageMs} ms` : "–";
     this.el.statTokens.textContent = s.tokens.toLocaleString();
     this.el.statCost.textContent = `$${this.api.cost.toFixed(4)}`;
+  }
+
+  // ---- Swarm (the rival pack) ---------------------------------------------------
+
+  setSwarm(on) {
+    this.el.swarm.classList.toggle("hidden", !on);
+    this.el.cards.classList.toggle("swarm-on", on);
+    if (!on) {
+      this.swarmBrain = null;
+      this.el.hunt.className = "hud-hunt hidden";
+      for (const view of this.cards.values()) view.root.classList.remove("following");
+    }
+  }
+
+  resetSwarm() {
+    this.swarmBrain = null;
+    this.el.swarmSrc.className = "src";
+    this.el.swarmSrc.textContent = "";
+    this.el.swarmFormation.textContent = FORMATIONS.hunt.label;
+    this.el.swarmFormation.style.color = "";
+    this.el.swarmHold.textContent = "";
+    this.el.swarmDist.innerHTML = "";
+    this.el.swarmDistLegend.innerHTML = "";
+    this.el.swarmVotes.textContent = "–";
+    this.el.swarmQuorumFill.style.width = "0%";
+    this.el.swarmQuorumLine.style.left = pct(QUORUM / RIVALS.length);
+    this.el.swarmBoard.innerHTML = "";
+    this.el.swarmMap.classList.add("hidden");
+    this.el.swarmStats.textContent = "Waiting for the first pack decision…";
+  }
+
+  /** A new pack plan: formation probabilities, the map the pack saw, where the answer came from, each rival's job. */
+  swarmPlan(swarm) {
+    this.swarmBrain = swarm;
+    const plan = swarm.plan;
+    const formation = FORMATIONS[plan.formation];
+    this.el.swarmFormation.textContent = formation.label;
+    this.el.swarmFormation.style.color = formation.color;
+    this.el.swarmHold.textContent = plan.candidate ? ` · ${FORMATIONS[plan.candidate].label}? needs a second vote` : "";
+
+    const dist = plan.formationDist ?? {};
+    this.el.swarmDist.innerHTML = Object.entries(FORMATIONS)
+      .map(([key, def]) => {
+        const p = dist[key] ?? 0;
+        return p > 0.004
+          ? `<span style="width:${(p * 100).toFixed(1)}%;background:${def.color}" title="${def.label}: ${p.toFixed(2)}"></span>`
+          : "";
+      })
+      .join("");
+    this.el.swarmDistLegend.innerHTML = Object.entries(dist)
+      .filter(([key, p]) => FORMATIONS[key] && p >= 0.05)
+      .sort((a, b) => b[1] - a[1])
+      .map(([key, p]) => `<span><i style="background:${FORMATIONS[key].color}"></i>${FORMATIONS[key].label} ${p.toFixed(2)}</span>`)
+      .join("");
+
+    const src = this.el.swarmSrc;
+    if (plan.source === "api") {
+      src.className = "src api";
+      src.textContent = `API ${plan.latencyMs ?? "?"} ms`;
+      src.title = "Answered by Microsoft-Decision-1.1";
+      if (swarm.lastMap) {
+        this.el.swarmMap.src = swarm.lastMap;
+        this.el.swarmMap.classList.remove("hidden");
+      }
+    } else if (plan.source === "idle") {
+      src.className = "src idle";
+      src.textContent = "NO CALL";
+      src.title = "Nothing for the model to decide right now: every rival's job follows from where it is";
+    } else {
+      src.className = `src ${plan.error ? "err" : "local"}`;
+      src.textContent = plan.error ? "FALLBACK" : "LOCAL";
+      src.title = plan.error ? `Decisions API error: ${plan.error}` : "Offline heuristic";
+    }
+    this.refreshSwarm();
+  }
+
+  /** Redraws what changes between plans: the strike quorum, the fading team board and each job's status. */
+  refreshSwarm() {
+    const swarm = this.swarmBrain;
+    if (!swarm || !this.race) return;
+    const plan = swarm.plan;
+    const remaining = plan.attackUntil - this.race.time;
+    if (remaining > 0) {
+      this.el.swarmVotes.textContent = `PACK ATTACK · ${remaining.toFixed(1)} s`;
+      this.el.swarmQuorumFill.style.width = "100%";
+    } else {
+      const p = plan.attackP === null ? "" : ` · strike p=${plan.attackP.toFixed(2)}`;
+      this.el.swarmVotes.textContent =
+        plan.formation === "box" ? `${plan.inPlace}/${QUORUM} in place${p}` : `hunting · ${plan.near} rival${plan.near === 1 ? "" : "s"} near you`;
+      this.el.swarmQuorumFill.style.width = pct(plan.inPlace / RIVALS.length);
+    }
+    this.el.swarmQuorumFill.classList.toggle("hot", remaining > 0);
+
+    const items = swarm.boardEntries().map((e) => ({ text: boardText(e, this.rivalNames), strength: e.strength }));
+    if (Math.abs(swarm.playerLine) > 0.3) items.push({ text: `You keep to the ${swarm.playerLine < 0 ? "left" : "right"}`, strength: 1 });
+    this.el.swarmBoard.innerHTML = items.length
+      ? items.map((i) => `<li style="opacity:${(0.25 + 0.75 * i.strength).toFixed(2)}">${escapeHtml(i.text)}</li>`).join("")
+      : '<li class="muted">Team board: nothing yet</li>';
+    const s = swarm.stats;
+    this.el.swarmStats.textContent =
+      `${s.calls} pack call${s.calls === 1 ? "" : "s"} · ${s.strikes} strike${s.strikes === 1 ? "" : "s"} · ` +
+      `${s.skipped} rival calls skipped · ${s.idle} ticks with nothing to decide`;
+
+    for (const car of this.race.rivals) {
+      const view = this.cards.get(car.id);
+      if (!view) continue;
+      const job = car.swarm ? ROLES[car.swarm.role] : null;
+      view.roleTag.textContent = job ? job.tag : "–";
+      view.roleTag.style.color = job?.color ?? "";
+      view.roleTag.classList.toggle("idle", !car.swarm?.live);
+      view.roleNote.textContent = roleNote(car, swarm, this.race);
+      // A rival's own maneuver answer is stale while the swarm steers it.
+      view.root.classList.toggle("following", swarm.steers(car));
+    }
+  }
+
+  /** The in-race banner: how the pack is closing in on the player. */
+  updateHunt(race) {
+    const swarm = this.swarmBrain;
+    const el = this.el.hunt;
+    if (!swarm || race.phase !== "racing" || race.player.finished) {
+      el.className = "hud-hunt hidden";
+      return;
+    }
+    const jobs = race.rivals.filter((c) => c.swarm?.live);
+    const boxing = jobs.filter((c) => BOX_JOBS.includes(c.swarm.role) && Math.abs(c.swarm.errorM ?? Infinity) <= 12);
+    const chasers = jobs.filter((c) => c.swarm.role === "chase");
+    const nearestM = Math.min(...chasers.map((c) => Math.abs(race.deltaZ(race.player, c) * M_PER_UNIT)));
+    if (swarm.attackActive) {
+      el.className = "hud-hunt strike";
+      el.textContent = "⚡ PACK ATTACK";
+    } else if (boxing.length >= 2) {
+      el.className = "hud-hunt boxed";
+      el.textContent = `📦 BOXED IN · ${boxing.length} around you`;
+    } else if (chasers.length || boxing.length) {
+      el.className = "hud-hunt hunted";
+      el.textContent = `🐺 HUNTED · ${chasers.length + boxing.length} closing${chasers.length ? ` · nearest ${Math.round(nearestM)} m` : ""}`;
+    } else {
+      el.className = "hud-hunt hidden";
+    }
+  }
+
+  /**
+   * The picture the pack decision gets, as a PNG data URL: on the left the whole circuit with every car, on
+   * the right a radar of the road 60 m ahead of (up) and behind the player, with cars further away as arrows
+   * at the edge. Cars carry their numbers.
+   */
+  mapSnapshot(race) {
+    const S = MAP_SIZE;
+    this.mapCanvas ??= Object.assign(document.createElement("canvas"), { width: S * 2, height: S });
+    const ctx = this.mapCanvas.getContext("2d");
+    ctx.fillStyle = "#07071a";
+    ctx.fillRect(0, 0, S * 2, S);
+    const label = (text, x, y, color = "#ffffff") => {
+      ctx.font = "800 16px system-ui, 'Segoe UI', sans-serif";
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = "#000000";
+      ctx.strokeText(text, x, y);
+      ctx.fillStyle = color;
+      ctx.fillText(text, x, y);
+    };
+    const cars = [...race.rivals.filter((c) => !c.finished), race.player];
+    const tag = (car) => (car.isPlayer ? "YOU" : String(car.number));
+
+    // Left: the circuit.
+    this.drawTrack(ctx, S);
+    const segCount = this.track.segments.length;
+    for (const car of cars) {
+      const seg = Math.floor(this.track.wrap(car.progress) / (this.track.length / segCount));
+      const [x, y] = this.trackPoint(seg, S);
+      ctx.beginPath();
+      ctx.arc(x, y, car.isPlayer ? 10 : 8, 0, Math.PI * 2);
+      ctx.fillStyle = car.color;
+      ctx.fill();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = car.isPlayer ? "#2f6bff" : "#000000";
+      ctx.stroke();
+      label(tag(car), x + 11, y - 9);
+    }
+    label("CIRCUIT", 10, 22, "#ffd166");
+
+    // Right: the radar, the road around the player (up = ahead).
+    const x0 = S;
+    const roadX = (offset) => x0 + S / 2 + offset * (S * 0.3);
+    const radarY = (aheadM) => S / 2 - (aheadM / RADAR_M) * (S / 2 - 24);
+    ctx.fillStyle = "#3a3846";
+    ctx.fillRect(roadX(-1), 0, roadX(1) - roadX(-1), S);
+    ctx.strokeStyle = "#efe9ea";
+    ctx.lineWidth = 3;
+    for (const edge of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(roadX(edge), 0);
+      ctx.lineTo(roadX(edge), S);
+      ctx.stroke();
+    }
+    ctx.setLineDash([14, 12]);
+    ctx.lineWidth = 2;
+    for (const lane of [-1 / 3, 1 / 3]) {
+      ctx.beginPath();
+      ctx.moveTo(roadX(lane), 0);
+      ctx.lineTo(roadX(lane), S);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    ctx.font = "600 12px system-ui, 'Segoe UI', sans-serif";
+    for (const m of [-40, -20, 20, 40]) {
+      const y = radarY(m);
+      ctx.fillStyle = "rgba(255,255,255,0.25)";
+      ctx.fillRect(roadX(-1), y, roadX(1) - roadX(-1), 1);
+      ctx.fillStyle = "#9a95b8";
+      ctx.fillText(`${m > 0 ? "+" : ""}${m} m`, x0 + 6, y + 4);
+    }
+    const outside = { ahead: 0, behind: 0 };
+    for (const car of cars) {
+      const aheadM = car.isPlayer ? 0 : race.deltaZ(race.player, car) * M_PER_UNIT;
+      const x = roadX(Math.max(-1, Math.min(1, car.offset)));
+      if (Math.abs(aheadM) > RADAR_M) {
+        // Further away: an arrow at the edge, with the distance.
+        const up = aheadM > 0;
+        const y = up ? 44 + 22 * outside.ahead++ : S - 14 - 22 * outside.behind++;
+        ctx.fillStyle = car.color;
+        ctx.beginPath();
+        ctx.moveTo(x, up ? y - 12 : y + 6);
+        ctx.lineTo(x - 9, up ? y + 2 : y - 8);
+        ctx.lineTo(x + 9, up ? y + 2 : y - 8);
+        ctx.closePath();
+        ctx.fill();
+        label(`${tag(car)} ${up ? "+" : "-"}${Math.round(Math.abs(aheadM))} m`, x + 12, y + 2);
+        continue;
+      }
+      const y = radarY(aheadM);
+      ctx.fillStyle = car.color;
+      ctx.fillRect(x - 11, y - 13, 22, 26);
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = car.isPlayer ? "#2f6bff" : "#000000";
+      ctx.strokeRect(x - 11, y - 13, 22, 26);
+      label(tag(car), x + 14, y + 6);
+    }
+    label(`RADAR ±${RADAR_M} m`, x0 + 10, 22, "#ffd166");
+    return this.mapCanvas.toDataURL("image/png");
   }
 
   // ---- Race Control -----------------------------------------------------------
@@ -297,41 +601,51 @@ export class Hud {
       const view = this.cards.get(car.id);
       if (view) view.pos.textContent = car.finished ? `P${positionOf(car)} 🏁` : `P${car.position}`;
     }
+    if (this.frame % 16 === 0) this.refreshSwarm();
+    this.updateHunt(race);
     if (this.frame % 30 === 0) this.updateStats();
   }
 
-  drawMinimapBase() {
-    const size = this.el.minimap.width;
-    const pad = 14;
-    const c = document.createElement("canvas");
-    c.width = size;
-    c.height = size;
-    const ctx = c.getContext("2d");
+  /** Track outline point `i` on a square map `size` pixels wide. */
+  trackPoint(i, size) {
     const pts = this.track.minimap;
-    this.mapPoint = (i) => {
-      const p = pts[((i % pts.length) + pts.length) % pts.length];
-      return [pad + p.x * (size - pad * 2), pad + p.y * (size - pad * 2)];
-    };
+    const pad = size * 0.074;
+    const p = pts[((i % pts.length) + pts.length) % pts.length];
+    return [pad + p.x * (size - pad * 2), pad + p.y * (size - pad * 2)];
+  }
+
+  /** Draws the circuit outline and the start line on a square map `size` pixels wide. */
+  drawTrack(ctx, size) {
+    const pts = this.track.minimap;
+    const scale = size / 190;
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
     for (const [w, color] of [
       [9, "rgba(0,0,0,0.55)"],
       [5, "#c9c3d6"],
     ]) {
-      ctx.lineWidth = w;
+      ctx.lineWidth = w * scale;
       ctx.strokeStyle = color;
       ctx.beginPath();
       for (let i = 0; i <= pts.length; i += 4) {
-        const [x, y] = this.mapPoint(i);
+        const [x, y] = this.trackPoint(i, size);
         if (i === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       }
       ctx.closePath();
       ctx.stroke();
     }
-    const [sx, sy] = this.mapPoint(0);
+    const [sx, sy] = this.trackPoint(0, size);
     ctx.fillStyle = "#ffd166";
-    ctx.fillRect(sx - 4, sy - 4, 8, 8);
+    ctx.fillRect(sx - 4 * scale, sy - 4 * scale, 8 * scale, 8 * scale);
+  }
+
+  drawMinimapBase() {
+    const size = this.el.minimap.width;
+    const c = document.createElement("canvas");
+    c.width = size;
+    c.height = size;
+    this.drawTrack(c.getContext("2d"), size);
     return c;
   }
 
@@ -343,7 +657,16 @@ export class Hud {
     const segCount = this.track.segments.length;
     const segOf = (car) => Math.floor(this.track.wrap(car.progress) / (this.track.length / segCount));
     for (const car of [...race.rivals, race.player]) {
-      const [x, y] = this.mapPoint(segOf(car));
+      const [x, y] = this.trackPoint(segOf(car), size);
+      const job = car.swarm?.live && car.swarm.role !== "free" ? ROLES[car.swarm.role] : null;
+      if (job) {
+        // Swarm mode: a ring in the job's colour, so trains and attacks show up on the map.
+        ctx.beginPath();
+        ctx.arc(x, y, 8, 0, Math.PI * 2);
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = job.color;
+        ctx.stroke();
+      }
       ctx.beginPath();
       ctx.arc(x, y, car.isPlayer ? 6 : 4.5, 0, Math.PI * 2);
       ctx.fillStyle = car.color;
@@ -418,6 +741,6 @@ export class Hud {
         </div>`
       : "";
     $("debrief").innerHTML = `<div class="db-grid">${ratingHtml}${dotdHtml}${cleanHtml}</div>
-      <div class="muted small">Debrief by Microsoft-Decision-1 · ${result.roundTripMs ?? "?"} ms · ${result.inputTokens ?? "?"} input tokens</div>`;
+      <div class="muted small">Debrief by Microsoft-Decision-1.1 · ${result.roundTripMs ?? "?"} ms · ${result.inputTokens ?? "?"} input tokens</div>`;
   }
 }

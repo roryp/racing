@@ -1,4 +1,4 @@
-// Speed Duel: two cars, two ways of asking Microsoft-Decision-1. Each time a setup
+// Speed Duel: two cars, two ways of asking Microsoft-Decision-1.1. Each time a setup
 // answers a rival-driver decision about a race situation (a choice, a score and a
 // noul), its car moves one step closer to the flag. The game server times
 // every call, so the browser's own connection doesn't count.
@@ -518,7 +518,7 @@ async function init() {
   const saved = localStorage.getItem(OPPONENT_KEY);
   if (saved && [...select.options].some((o) => o.value === saved)) select.value = saved;
 
-  setStatus("ok", "✅ Ready. Both cars call Microsoft-Decision-1 on Foundry through the game server.");
+  setStatus("ok", "✅ Ready. Both cars call Microsoft-Decision-1.1 on Foundry through the game server.");
   state.phase = "idle";
   resetLanes();
   syncControls();

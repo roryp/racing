@@ -2,13 +2,16 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   buildDebriefRequest,
+  buildPackRequest,
   buildRivalRequest,
   buildStewardRequest,
   MANEUVER_VALUES,
   parseDebriefDecision,
+  parsePackDecision,
   parseRivalDecision,
   parseStewardDecision,
 } from "../lib/prompts.js";
+import { FORMATION_VALUES } from "../public/js/swarm.js";
 import { resolveEnv } from "../lib/env.js";
 import { azureCliTokenProvider, foundryAuth, managedIdentityToken, resolveFoundryConfig } from "../lib/foundry.js";
 
@@ -86,6 +89,136 @@ describe("buildRivalRequest", () => {
     assert.throws(() => buildRivalRequest(null), TypeError);
     assert.throws(() => buildRivalRequest({}), /driver must be a JSON object/);
   });
+
+  it("adds the rival's team job in swarm mode and ignores unknown jobs", () => {
+    const { input } = buildRivalRequest({ ...rivalState, team: { formation: "box", role: "flank_left", attack: true } });
+    assert.match(
+      input,
+      /Team plan: the AI rivals hunt the human player as one pack, currently boxing the human player in\. Vega's job: box the human player in on its left\. The pack is striking now/,
+    );
+    assert.doesNotMatch(buildRivalRequest({ ...rivalState, team: { formation: "x", role: "pilot" } }).input, /Team plan/);
+  });
+});
+
+const packState = {
+  race: { lap: 2, laps: 3 },
+  track: [{ kind: "straight", inM: 0, lengthM: 260 }],
+  plan: { formation: "hunt", attack: false },
+  board: [
+    { kind: "player_passed", rival: 22, side: "left", agoS: 3.4 },
+    { kind: "player_line", side: "left" },
+    { kind: "contact", rival: 99, agoS: 1 },
+    { kind: "teleport", rival: 7 },
+  ],
+  cars: [
+    { name: "Rigel", number: 9, personality: "wildcard", position: 1, speedKmh: 274, offset: 0.2, nitro: 0.5, toPlayerM: 150 },
+    { name: "Nova", number: 11, personality: "tactical", position: 2, gapToLeaderS: 1.5, speedKmh: 271, offset: 0, nitro: 0.6, toPlayerM: 40 },
+    { name: "You", number: 1, isPlayer: true, position: 3, gapToLeaderS: 2, speedKmh: 279, offset: -0.5, nitro: 0.9 },
+    { name: "Vega", number: 7, personality: "aggressive", position: 4, gapToLeaderS: 2.2, speedKmh: 276, offset: -0.4, nitro: 0.7, toPlayerM: -12 },
+    { name: "Lyra", number: 22, personality: "smooth", position: 5, gapToLeaderS: 2.6, speedKmh: 268, offset: 0.5, nitro: 0.4, toPlayerM: -32 },
+    { name: "Orion", number: 3, personality: "defensive", position: 6, gapToLeaderS: 7, speedKmh: 265, offset: 0, nitro: 0.8, toPlayerM: -400 },
+  ],
+};
+
+/** A data URL with a PNG signature and an IHDR of the given size (enough for the server's checks). */
+function pngDataUrl(width, height) {
+  const size = (n) => Buffer.from([n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]);
+  const bytes = Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    size(13),
+    Buffer.from("IHDR"),
+    size(width),
+    size(height),
+    Buffer.alloc(9),
+  ]);
+  return `data:image/png;base64,${bytes.toString("base64")}`;
+}
+
+describe("buildPackRequest", () => {
+  it("offers only the jobs each rival can take, and asks nothing about a rival far behind", () => {
+    const { questions } = buildPackRequest(packState);
+    // Orion is 400 m behind the player, so it just chases and gets no question.
+    assert.deepEqual(
+      questions.map((q) => [q.type, q.name]),
+      [
+        ["choice", "formation"],
+        ["choice", "role_9"],
+        ["choice", "role_11"],
+        ["choice", "role_7"],
+        ["choice", "role_22"],
+        ["predicate", "attack"],
+      ],
+    );
+    const choices = (name) => questions.find((q) => q.name === name).choices.map((c) => c.value);
+    assert.deepEqual(choices("formation"), FORMATION_VALUES);
+    assert.deepEqual(choices("role_9"), ["wait", "free"]); // 150 m ahead: wait for the player or race on
+    assert.deepEqual(choices("role_11"), ["cut_off", "flank_left", "flank_right"]); // just ahead: no tail
+    assert.deepEqual(choices("role_22"), ["flank_left", "flank_right", "tail"]); // just behind: no cut-off
+  });
+
+  it("lets rivals ahead race on to the flag on the final lap", () => {
+    const { questions } = buildPackRequest({ ...packState, race: { lap: 3, laps: 3 } });
+    assert.ok(!questions.some((q) => q.name === "role_9"));
+  });
+
+  it("describes the field and the team board in plain language", () => {
+    const { input } = buildPackRequest(packState);
+    assert.match(input, /lap 2 of 3, 6 cars\. The 5 AI rivals hunt the human player as one pack/);
+    assert.match(input, /P3 the human player \(#1\): 2\.0 s behind the leader, 279 km\/h, in the left lane, nitro 90%\./);
+    assert.match(input, /P4 Vega \(#7, aggressive AI rival\): .*, 12 m behind the human player\./);
+    assert.match(input, /Pack plan so far: hunting the human player down; strike off\./);
+    assert.match(
+      input,
+      /Team board: the human player overtook Lyra on the left 3 s ago; the human player keeps to the left of the road\./,
+    );
+    assert.doesNotMatch(input, /teleport|touched|image:/);
+  });
+
+  it("attaches the race map as an image, and drops an image the model would turn down", () => {
+    const request = buildPackRequest({ ...packState, map: pngDataUrl(768, 384) });
+    assert.equal(request.assets["map.png"].type, "image");
+    assert.equal(request.assets["map.png"].format, "png");
+    assert.match(request.input, /\nRace map: image:map\.png\n/);
+    assert.doesNotMatch(request.textInput, /image:/);
+    for (const map of [pngDataUrl(256, 256), pngDataUrl(4096, 512), "data:image/jpeg;base64,/9j/4AAQ", "https://example.com/a.png"]) {
+      const { assets, input } = buildPackRequest({ ...packState, map });
+      assert.equal(assets, undefined);
+      assert.doesNotMatch(input, /image:/);
+    }
+  });
+
+  it("needs exactly one player and something for the pack to decide", () => {
+    const [, nova, player, , , orion] = packState.cars;
+    assert.throws(() => buildPackRequest({ cars: [nova, orion] }), /exactly one human player/);
+    assert.throws(() => buildPackRequest({ cars: [player, orion] }), /nothing for the pack to decide/);
+    assert.ok(buildPackRequest({ cars: [player, nova] }).questions.length > 0);
+  });
+});
+
+describe("parsePackDecision", () => {
+  it("indexes the jobs by car number and drops unknown answers", () => {
+    const parsed = parsePackDecision({
+      answers: {
+        formation: {
+          type: "choice",
+          name: "formation",
+          choice: "box",
+          confidence: 0.8,
+          probabilities: [
+            { value: "hunt", probability: 0.3 },
+            { value: "box", probability: 0.7 },
+          ],
+        },
+        role_7: { type: "choice", name: "role_7", choice: "flank_left", probabilities: [{ value: "flank_left", probability: 0.9 }] },
+        role_22: { type: "choice", name: "role_22", choice: "teleport", probabilities: [] },
+        attack: { type: "predicate", name: "attack", probability: 0.8 },
+      },
+    });
+    assert.equal(parsed.formation.choice, "box");
+    assert.deepEqual(Object.keys(parsed.roles), ["7"]);
+    assert.equal(parsed.roles[7].probabilities.flank_left, 0.9);
+    assert.deepEqual(parsed.attack, { probability: 0.8 });
+  });
 });
 
 describe("parseRivalDecision", () => {
@@ -134,7 +267,7 @@ describe("buildStewardRequest", () => {
     );
   });
 
-  it("always sends plain text, because Microsoft-Decision-1 is text-only", () => {
+  it("judges from the telemetry text and ignores any frame the browser sends", () => {
     for (const frame of ["data:image/jpeg;base64,/9j/4AAQSkZJRg==", "https://example.com/a.png"]) {
       assert.equal(typeof buildStewardRequest({ ...incident, frame }).input, "string");
     }
@@ -244,7 +377,7 @@ describe("resolveEnv / resolveFoundryConfig", () => {
     assert.deepEqual(resolveFoundryConfig({ FOUNDRY_ENDPOINT: "https://r.example/" }, "linux", noReg), {
       endpoint: "https://r.example",
       endpointSource: "process environment",
-      deployment: "decision-1-dz",
+      deployment: "decision-11-dz",
       apiKey: null,
       managedIdentity: false,
       authSource: "Entra ID (Azure CLI login)",

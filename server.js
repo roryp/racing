@@ -1,4 +1,4 @@
-// LUNA GP server: serves the game, proxies typed questions to Microsoft-Decision-1
+// LUNA GP server: serves the game, proxies typed questions to Microsoft-Decision-1.1
 // on Microsoft Foundry so credentials never reach the browser, and runs the speed
 // duel that times different ways of asking the model.
 
@@ -13,9 +13,11 @@ import { DEFAULT_DAILY_CALL_LIMIT, MAX_IN_FLIGHT } from "./lib/limits.js";
 import { OpenAIError } from "./lib/openai.js";
 import {
   buildDebriefRequest,
+  buildPackRequest,
   buildRivalRequest,
   buildStewardRequest,
   parseDebriefDecision,
+  parsePackDecision,
   parseRivalDecision,
   parseStewardDecision,
 } from "./lib/prompts.js";
@@ -41,6 +43,7 @@ const MIME = {
 
 const ROUTES = {
   "/api/rival": { build: buildRivalRequest, parse: parseRivalDecision, maxBytes: 16 * 1024 },
+  "/api/pack": { build: buildPackRequest, parse: parsePackDecision, maxBytes: 256 * 1024 },
   "/api/steward": { build: buildStewardRequest, parse: parseStewardDecision, maxBytes: 16 * 1024 },
   "/api/debrief": { build: buildDebriefRequest, parse: parseDebriefDecision, maxBytes: 32 * 1024 },
 };
@@ -53,12 +56,24 @@ const client = foundry.endpoint
   ? createDecisionsClient({ endpoint: foundry.endpoint, deployment: foundry.deployment, getHeaders, timeoutMs: 8000 })
   : null;
 // Every upstream call counts against the daily cap, including each of a split duel's three calls.
+// A deployment of Microsoft-Decision-1 takes no images: after it turns the race map down once, the
+// pack decision is sent as text only.
+let imagesAccepted = true;
 const decisions = client && {
   model: client.model,
   async create(request) {
     if (dailyLimitReached()) throw new OpenAIError(DAILY_LIMIT_REACHED, { status: 429, code: "daily_limit" });
     daily.calls++;
-    return client.create(request);
+    const textOnly = request.assets ? { ...request, input: request.textInput ?? request.input, assets: undefined } : request;
+    if (!imagesAccepted) return client.create(textOnly);
+    try {
+      return await client.create(request);
+    } catch (err) {
+      if (!request.assets || err.status !== 400 || !/image assets are not supported/i.test(err.message)) throw err;
+      imagesAccepted = false;
+      console.warn("[decisions] this deployment takes no images: sending the pack decision as text only");
+      return client.create(textOnly);
+    }
   },
 };
 // Fetch the first Entra ID token at startup so the first race decision doesn't wait for it.

@@ -8,7 +8,7 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black" />
     <meta name="apple-mobile-web-app-title" content="LUNA GP" />
-    <title>LUNA GP · racing with Microsoft-Decision-1</title>
+    <title>LUNA GP · racing with Microsoft-Decision-1.1</title>
     <link
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='28' fill='%23fbf1e1'/%3E%3Ccircle cx='44' cy='26' r='24' fill='%232c1a52'/%3E%3C/svg%3E"
@@ -43,6 +43,7 @@
             <canvas id="minimap" width="190" height="190"></canvas>
             <div id="start-lights" class="lights hidden"><i></i><i></i><i></i></div>
             <div id="hud-center" class="center"></div>
+            <div id="hud-hunt" class="hud-hunt hidden"></div>
             <div id="ticker" class="ticker hidden"></div>
           </div>
 
@@ -51,7 +52,7 @@
               <div class="menu-intro">
                 <h1>LUNA <span>GP</span></h1>
                 <p class="tagline">
-                  Every rival driver thinks with <b>Microsoft-Decision-1</b> on Microsoft Foundry. Each second, they ask
+                  Every rival driver thinks with <b>Microsoft-Decision-1.1</b> on Microsoft Foundry. Each second, they ask
                   it a <em>choice</em> (maneuver), a <em>score</em> (pace), and a <em>noul</em> (fire nitro?).
                 </p>
                 <div id="menu-status" class="status">Checking the Decisions API…</div>
@@ -69,7 +70,7 @@
                   <label
                     >Rival AI
                     <select id="opt-brain">
-                      <option value="api">Microsoft-Decision-1 (Foundry)</option>
+                      <option value="api">Microsoft-Decision-1.1 (Foundry)</option>
                       <option value="local">Offline heuristics</option>
                     </select>
                   </label>
@@ -91,6 +92,9 @@
                     </select>
                   </label>
                   <label class="check"><input type="checkbox" id="opt-stewards" /> AI Race Control (penalties)</label>
+                  <label class="check"
+                    ><input type="checkbox" id="opt-swarm" /> Rival swarm: the rivals hunt you as a pack</label
+                  >
                 </div>
                 <button id="btn-start" class="primary">Start race <kbd>Enter</kbd></button>
                 <button type="button" class="btn-fullscreen link-btn touch-only hidden">⛶ Full screen</button>
@@ -101,6 +105,7 @@
                   <span><kbd>Space</kbd> nitro</span>
                   <span><kbd>P</kbd> pause</span>
                   <span><kbd>L</kbd> AI tags</span>
+                  <span><kbd>T</kbd> swarm</span>
                   <span><kbd>M</kbd> mute</span>
                   <span><kbd>B</kbd> music</span>
                 </div>
@@ -124,6 +129,7 @@
                 <button type="button" id="btn-sound" aria-pressed="true">🔊 Sound on</button>
                 <button type="button" id="btn-music" aria-pressed="true">🎵 Music on</button>
                 <button type="button" id="btn-labels" aria-pressed="true">🏷️ AI tags on</button>
+                <button type="button" id="btn-swarm" aria-pressed="false">🐝 Swarm off</button>
               </div>
               <button type="button" class="btn-fullscreen touch-only hidden">⛶ Full screen</button>
             </div>
@@ -175,7 +181,7 @@
         <header>
           <div>
             <h2>Pit Wall</h2>
-            <div class="sub">Live answers from <b>Microsoft-Decision-1</b> on Foundry</div>
+            <div class="sub">Live answers from <b>Microsoft-Decision-1.1</b> on Foundry</div>
           </div>
           <div id="api-status" class="pill">● checking…</div>
         </header>
@@ -189,6 +195,24 @@
           <span><b>choice</b> → maneuver</span><span><b>score</b> → pace</span><span><b>noul</b> → nitro</span>
         </div>
         <div id="legend" class="legend"></div>
+        <section id="swarm" class="swarm hidden">
+          <h3>
+            Swarm <small>1 call: map + formation + a job per rival + strike vote</small
+            ><span id="swarm-src" class="src"></span>
+          </h3>
+          <div class="swarm-formation">
+            <b id="swarm-formation">Hunt</b><span id="swarm-hold" class="muted"></span>
+          </div>
+          <div id="swarm-dist" class="dist" title="choice: formation probabilities"></div>
+          <div id="swarm-dist-legend" class="swarm-legend"></div>
+          <div class="metric quorum" title="Rivals in their places around you (line = quorum), and the team's noul to strike">
+            <div class="mhead"><label>strike quorum</label><span id="swarm-votes" class="val">–</span></div>
+            <div class="meter"><div id="swarm-quorum-fill" class="fill"></div><div id="swarm-quorum-line" class="thresh"></div></div>
+          </div>
+          <img id="swarm-map" class="swarm-map hidden" alt="The race map sent to Microsoft-Decision-1.1 with the last pack decision" title="The race map sent with the last pack decision" />
+          <ul id="swarm-board" class="swarm-board"></ul>
+          <div id="swarm-stats" class="swarm-stats muted"></div>
+        </section>
         <div id="rival-cards" class="cards">
           <div class="muted">Start a race to see each rival's decisions stream in.</div>
         </div>

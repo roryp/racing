@@ -33,6 +33,7 @@ import {
   toKmh,
 } from "./config.js";
 import { SPRITE_TYPES } from "./track.js";
+import { swarmSteer, teamManeuver, teamSpeed } from "./swarm.js";
 
 const HISTORY = 40; // offsets kept per car (~0.66 s at 60 Hz)
 const LOOKBACK = 36; // 0.6 s
@@ -389,38 +390,51 @@ export class Race {
     car.progress += car.speed * dt;
   }
 
-  /** Executes the car's current high-level decision (from the Decisions API or fallback). */
+  /** Executes the car's current high-level decision (from the Decisions API or fallback), or its team job in swarm mode. */
   driveAi(car, dt) {
     const track = this.track;
     const brain = car.finished || !car.brain ? { maneuver: "racing_line", pace: 0 } : car.brain;
+    const team = car.finished ? null : swarmSteer(this, car);
+    if (car.swarm) {
+      car.swarm.live = Boolean(team);
+      car.swarm.target = team?.follow?.car ?? null;
+      car.swarm.errorM = team?.speed?.kind === "station" ? team.speed.errorM : null;
+    }
+    // A team job steers the car, unless it leaves the steering to the rival's own maneuver.
+    const steered = Boolean(team) && team.targetOffset !== null;
+    const maneuver = steered ? null : brain.maneuver;
     const near = this.surroundings(car);
     const ahead = near.ahead && near.ahead.dzM < 90 ? near.ahead.car : null;
     const behind = near.behind && near.behind.dzM > -70 ? near.behind.car : null;
 
     let targetOffset = car.offset;
-    switch (brain.maneuver) {
-      case "overtake_left":
-      case "overtake_right": {
-        if (ahead) {
-          let side = brain.maneuver === "overtake_left" ? -1 : 1;
-          if (Math.abs(ahead.offset + side * 0.55) > 0.86) side = -side;
-          targetOffset = ahead.offset + side * 0.55;
+    if (steered) {
+      targetOffset = team.targetOffset;
+    } else {
+      switch (maneuver) {
+        case "overtake_left":
+        case "overtake_right": {
+          if (ahead) {
+            let side = maneuver === "overtake_left" ? -1 : 1;
+            if (Math.abs(ahead.offset + side * 0.55) > 0.86) side = -side;
+            targetOffset = ahead.offset + side * 0.55;
+          }
+          break;
         }
-        break;
+        case "slipstream":
+          if (ahead) targetOffset = ahead.offset;
+          break;
+        case "defend":
+          if (behind) targetOffset = behind.offset;
+          break;
+        case "back_off": {
+          const other = near.alongside?.car ?? ahead;
+          if (other) targetOffset = car.offset - (Math.sign(other.offset - car.offset) || 1) * 0.35;
+          break;
+        }
+        default:
+          targetOffset = clamp(track.avgCurveAhead(car.progress, 40) * 0.12, -0.55, 0.55);
       }
-      case "slipstream":
-        if (ahead) targetOffset = ahead.offset;
-        break;
-      case "defend":
-        if (behind) targetOffset = behind.offset;
-        break;
-      case "back_off": {
-        const other = near.alongside?.car ?? ahead;
-        if (other) targetOffset = car.offset - (Math.sign(other.offset - car.offset) || 1) * 0.35;
-        break;
-      }
-      default:
-        targetOffset = clamp(track.avgCurveAhead(car.progress, 40) * 0.12, -0.55, 0.55);
     }
     targetOffset = clamp(targetOffset, -0.86, 0.86);
 
@@ -443,11 +457,15 @@ export class Race {
     const top = car.isPlayer ? MAX_SPEED * COOLDOWN_SPEED : car.finished ? car.topSpeed * COOLDOWN_SPEED : car.topSpeed;
     const pace = 0.92 + 0.03 * clamp(brain.pace ?? 1.5, 0, 3);
     const corner = 1 - 0.03 * Math.max(0, track.maxCurveAhead(car.progress, 30) - 2);
+    if (team?.fireNitro) this.fireNitro(car);
     let target = top * pace * corner;
-    if (brain.maneuver === "back_off") target *= 0.94;
-    if (brain.maneuver === "overtake_left" || brain.maneuver === "overtake_right") target *= 1.02;
-    if (car.nitroTime > 0) target *= NITRO_BOOST;
-    if (car.drafting) target *= DRAFT_BOOST;
+    if (maneuver === "back_off") target *= 0.94;
+    if (team?.overtaking || maneuver === "overtake_left" || maneuver === "overtake_right") target *= 1.02;
+    const boost = (car.nitroTime > 0 ? NITRO_BOOST : 1) * (car.drafting ? DRAFT_BOOST : 1);
+    target *= boost;
+    // A rival holding a place next to the player takes corners at the player's pace, so it never drops back into it.
+    const cornering = team?.speed?.kind === "station" ? 1 : corner;
+    if (team) target = teamSpeed(team, target, top * 1.01 * cornering * boost * team.catchUp);
 
     const block = this.blocker(car);
     if (block) {
@@ -456,8 +474,10 @@ export class Race {
     }
 
     car.braking = target < car.speed - MAX_SPEED * 0.04;
+    // A rival holding a place around the player can brake as hard as the player, so it doesn't run into it.
+    const braking = team ? -BRAKING : MAX_SPEED * 0.55;
     if (car.speed < target) car.speed = Math.min(target, car.speed + ACCEL * (car.nitroTime > 0 ? 1.8 : 1) * dt);
-    else car.speed = Math.max(target, car.speed - MAX_SPEED * 0.55 * dt);
+    else car.speed = Math.max(target, car.speed - braking * dt);
     car.progress += car.speed * dt;
   }
 
@@ -537,7 +557,7 @@ export class Race {
         rivalSpeedKmh: Math.round(toKmh(rivalSpeed)),
         playerLateral: Number(((pNow - pThen) * dir).toFixed(3)),
         rivalLateral: Number(((rNow - rThen) * -dir).toFixed(3)),
-        rivalManeuver: rival.brain?.maneuver ?? null,
+        rivalManeuver: teamManeuver(rival) ?? rival.brain?.maneuver ?? null,
         playerBraking: player.braking,
         playerNitro: player.nitroTime > 0,
         playerOffTrack: Math.abs(pNow) > 1,
@@ -656,6 +676,35 @@ export class Race {
       ahead: describe(near.ahead, 150),
       behind: describe(near.behind, 100),
       alongside: near.alongside ? describe(near.alongside, 10) : null,
+      team: car.swarm ? { formation: car.swarm.formation, role: car.swarm.role, attack: this.time < car.swarm.attackUntil } : null,
+    };
+  }
+
+  /** The whole field, for the rival pack's decision (see swarm.js). toPlayerM > 0: ahead of the player. */
+  packPayload({ formation = "hunt", attack = false, board = [] } = {}) {
+    const player = this.player;
+    const leader = this.order[0];
+    const cars = this.order.map((car) => ({
+      name: car.name,
+      number: car.number,
+      isPlayer: car.isPlayer,
+      personality: car.personality,
+      position: car.position,
+      finished: car.finished,
+      gapToLeaderS: car === leader ? 0 : Number(this.gapSeconds(leader, car).toFixed(1)),
+      speedKmh: Math.round(toKmh(car.speed)),
+      offset: Number(car.offset.toFixed(2)),
+      nitro: Number(car.nitro.toFixed(2)),
+      toPlayerM: Math.round(this.deltaZ(player, car) * M_PER_UNIT),
+      role: car.swarm?.role ?? null,
+    }));
+    const lookahead = player.progress + player.speed * 0.4;
+    return {
+      race: { lap: this.lapOf(player), laps: this.laps },
+      track: this.track.describeAhead(lookahead),
+      plan: { formation, attack },
+      board,
+      cars,
     };
   }
 

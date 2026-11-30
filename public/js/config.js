@@ -83,6 +83,22 @@ export const MANEUVERS = {
 // Probability a rival needs from the `nitro` predicate before it fires a boost.
 export const NITRO_THRESHOLD = { aggressive: 0.5, wildcard: 0.5, tactical: 0.65, smooth: 0.65, defensive: 0.6 };
 
+// Swarm mode: the pack's formations and the job each rival takes in them.
+export const FORMATIONS = {
+  hunt: { label: "Hunt", color: "#ffd166" },
+  box: { label: "Box", color: "#ff5fa2" },
+};
+
+export const ROLES = {
+  chase: { label: "Chase", tag: "» HUNT", color: "#ffd166" },
+  wait: { label: "Wait", tag: "‖ WAIT", color: "#8aa1c1" },
+  cut_off: { label: "Cut off", tag: "■ CUT OFF", color: "#ff4f7b" },
+  flank_left: { label: "Flank left", tag: "◀ FLANK", color: "#ff8a3d" },
+  flank_right: { label: "Flank right", tag: "FLANK ▶", color: "#ff8a3d" },
+  tail: { label: "Tail", tag: "≋ TAIL", color: "#3dd6ff" },
+  free: { label: "Free", tag: "FREE", color: "#8aa1c1" },
+};
+
 export const COLORS = {
   fog: "#c56d78",
   light: { road: "#5b5967", grass: "#2f6f45", rumble: "#efe9ea", lane: "#dcd7dc" },

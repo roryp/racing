@@ -12,6 +12,7 @@ import { formatTime, Hud } from "./hud.js";
 
 const $ = (id) => document.getElementById(id);
 const SETTINGS_KEY = "lunagp.settings";
+const params = new URLSearchParams(location.search);
 
 const canvas = $("game");
 const track = new Track();
@@ -30,15 +31,18 @@ const settings = {
   laps: 3,
   stewards: true,
   labels: true,
+  swarm: false,
   ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"),
 };
+// ?swarm (or ?swarm=0) turns team tactics on (or off) from a link.
+if (params.has("swarm")) settings.swarm = params.get("swarm") !== "0";
 
 let screen = "menu"; // menu | race | paused
 let race = new Race({ track, laps: settings.laps, difficulty: settings.difficulty });
 let brains = null;
 let control = null;
 let apiConfigured = false;
-let apiModel = "Microsoft-Decision-1";
+let apiModel = "Microsoft-Decision-1.1";
 let resultsShown = false;
 let shake = 0;
 const parallax = { mountains: 0, hills: 0, trees: 0 };
@@ -50,18 +54,22 @@ const options = {
   difficulty: $("opt-difficulty"),
   laps: $("opt-laps"),
   stewards: $("opt-stewards"),
+  swarm: $("opt-swarm"),
 };
 options.brain.value = settings.brain;
 options.difficulty.value = settings.difficulty;
 options.laps.value = String(settings.laps);
 options.stewards.checked = settings.stewards;
+options.swarm.checked = settings.swarm;
 
 function saveSettings() {
   settings.brain = options.brain.value;
   settings.difficulty = options.difficulty.value;
   settings.laps = Number(options.laps.value);
   settings.stewards = options.stewards.checked;
+  settings.swarm = options.swarm.checked;
   localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  syncToggles();
 }
 
 for (const el of Object.values(options)) el.addEventListener("change", saveSettings);
@@ -107,6 +115,9 @@ function syncToggles() {
   const labelsButton = $("btn-labels");
   labelsButton.textContent = settings.labels ? "🏷️ AI tags on" : "🏷️ AI tags off";
   labelsButton.setAttribute("aria-pressed", String(settings.labels));
+  const swarmButton = $("btn-swarm");
+  swarmButton.textContent = settings.swarm ? "🐝 Swarm on" : "🐝 Swarm off";
+  swarmButton.setAttribute("aria-pressed", String(settings.swarm));
 }
 
 function toggleSound() {
@@ -122,6 +133,17 @@ function toggleMusic() {
 function toggleLabels() {
   settings.labels = !settings.labels;
   localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  syncToggles();
+}
+
+/** Team tactics on or off, also mid-race, to compare the same race both ways. */
+function toggleSwarm() {
+  settings.swarm = !settings.swarm;
+  options.swarm.checked = settings.swarm;
+  localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  brains?.setSwarm(settings.swarm);
+  if (settings.swarm) hud.resetSwarm();
+  hud.setSwarm(settings.swarm);
   syncToggles();
 }
 
@@ -180,10 +202,21 @@ function startRace() {
     race,
     api,
     mode: useApi ? "api" : "local",
+    swarm: settings.swarm,
+    mapSnapshot: () => hud.mapSnapshot(race),
     onDecision: (car) => {
       hud.rivalDecision(car);
       if (car.brain.error) hud.setApiStatus("err", "● API error · using fallback");
       else if (car.brain.source === "api") hud.setApiStatus("ok", `● ${apiModel} live`);
+    },
+    onPlan: (swarm, change) => {
+      hud.swarmPlan(swarm);
+      if (change.attackStarted) {
+        hud.flash("PACK ATTACK!", 1500, "bad");
+        sound.beep(660, 0.25);
+      } else if (change.formationChanged) {
+        hud.ticker(swarm.plan.formation === "box" ? "SWARM: THE PACK IS BOXING YOU IN" : "SWARM: THE PACK IS HUNTING YOU");
+      }
     },
   });
   control = new RaceControl({
@@ -197,7 +230,7 @@ function startRace() {
     },
   });
 
-  hud.setupRace(race);
+  hud.setupRace(race, { swarm: settings.swarm });
   hud.setApiStatus(useApi ? "ok" : "warn", useApi ? `● ${apiModel} live` : "● offline heuristics");
   hud.show(true);
   setOverlay("menu", false);
@@ -301,6 +334,7 @@ function handleEvent(event) {
       sound.bump(event.intensity);
       buzz(Math.round(20 + 40 * event.intensity));
       control?.review(event.incident);
+      brains?.swarm?.observe(event);
       break;
     case "wall":
       if (event.car.isPlayer) {
@@ -365,6 +399,10 @@ function handleKeys() {
     toggleLabels();
     hud.ticker(settings.labels ? "AI decision tags on (L)" : "AI decision tags off (L)");
   }
+  if (input.consume("swarm")) {
+    toggleSwarm();
+    hud.ticker(settings.swarm ? "Rival swarm on: the rivals hunt you as a pack (T)" : "Rival swarm off: every rival for itself (T)");
+  }
   if (input.consume("confirm")) {
     if (screen === "menu" || resultsShown) startRace();
     else if (screen === "paused") togglePause(false);
@@ -412,6 +450,7 @@ $("btn-menu").addEventListener("click", quitToMenu);
 $("btn-sound").addEventListener("click", toggleSound);
 $("btn-music").addEventListener("click", toggleMusic);
 $("btn-labels").addEventListener("click", toggleLabels);
+$("btn-swarm").addEventListener("click", toggleSwarm);
 for (const button of fullscreenButtons) button.addEventListener("click", toggleFullscreen);
 document.addEventListener("fullscreenchange", syncFullscreen);
 document.addEventListener("webkitfullscreenchange", syncFullscreen);
@@ -425,6 +464,15 @@ checkApiStatus();
 requestAnimationFrame(frame);
 
 // Opt-in hook for automated playtesting: http://127.0.0.1:3000/?debug
-if (new URLSearchParams(location.search).has("debug")) {
-  window.lunagp = { get race() { return race; }, api, settings };
+if (params.has("debug")) {
+  window.lunagp = {
+    get race() {
+      return race;
+    },
+    get brains() {
+      return brains;
+    },
+    api,
+    settings,
+  };
 }

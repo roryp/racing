@@ -18,6 +18,7 @@ const ACTIONS = {
   KeyM: "mute",
   KeyB: "music",
   KeyL: "labels",
+  KeyT: "swarm",
   Enter: "confirm",
 };
 

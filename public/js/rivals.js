@@ -1,8 +1,10 @@
 // Rival "brains": each rival periodically asks the Decisions API for a maneuver
 // (choice), a pace (score) and whether to fire nitro (predicate). The race
 // simulation then executes that decision every frame until the next one arrives.
+// In swarm mode a SwarmBrain also plans for the rivals as a team (see swarm.js).
 
 import { CAR_HALF, NITRO_COST, NITRO_THRESHOLD } from "./config.js";
+import { SwarmBrain } from "./swarm.js";
 
 const CAR_WIDTH_OFFSET = CAR_HALF * 2;
 const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
@@ -38,31 +40,60 @@ export function localDecision(payload, personality) {
 }
 
 export class RivalBrains {
-  constructor({ race, api, mode, onDecision }) {
+  constructor({ race, api, mode, swarm = false, mapSnapshot = null, onDecision, onPlan }) {
     this.race = race;
     this.api = api;
     this.mode = mode; // "api" | "local"
+    this.mapSnapshot = mapSnapshot; // () => PNG data URL of the race map for the pack decision, or null
     this.onDecision = onDecision;
+    this.onPlan = onPlan;
     this.stopped = false;
     this.failures = 0;
     this.apiDownUntil = 0;
     this.lastError = null;
+    this.swarm = null;
+    this.setSwarm(swarm);
   }
 
   stop() {
     this.stopped = true;
+    this.swarm?.stop();
+  }
+
+  /** Turns team tactics on or off, also mid-race. */
+  setSwarm(on) {
+    if (on && !this.swarm) {
+      this.swarm = new SwarmBrain({ brains: this, onPlan: this.onPlan });
+    } else if (!on && this.swarm) {
+      this.swarm.stop();
+      this.swarm = null;
+    }
   }
 
   get usingApi() {
     return this.mode === "api" && performance.now() >= this.apiDownUntil;
   }
 
+  /** After repeated failures (or a 503), the rivals use offline heuristics for 8 s. */
+  noteFailure(err) {
+    this.failures++;
+    this.lastError = err.message;
+    if (err.status === 503 || this.failures >= 4) this.apiDownUntil = performance.now() + 8000;
+  }
+
   update(now) {
     const { phase } = this.race;
     if (this.stopped || (phase !== "countdown" && phase !== "racing")) return;
+    this.swarm?.update(now);
     for (const car of this.race.rivals) {
       const brain = car.brain;
       if (car.finished || brain.pending || now < brain.nextAt) continue;
+      if (this.swarm?.steers(car)) {
+        // The swarm steers this car completely, so it keeps its call budget for when it has to decide.
+        this.swarm.stats.skipped++;
+        brain.nextAt = now + this.cadenceMs(car);
+        continue;
+      }
       this.decide(car, now);
     }
   }
@@ -101,9 +132,7 @@ export class RivalBrains {
       );
     } catch (err) {
       if (this.stopped) return;
-      this.failures++;
-      this.lastError = err.message;
-      if (err.status === 503 || this.failures >= 4) this.apiDownUntil = performance.now() + 8000;
+      this.noteFailure(err);
       this.apply(car, localDecision(payload, car.personality), "local", { error: err.message });
     } finally {
       brain.pending = false;

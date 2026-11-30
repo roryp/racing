@@ -1,6 +1,6 @@
-// AI Race Control: reviews player/rival contacts with Microsoft-Decision-1
-// (choice: who is responsible, score: severity). The model is text-only, so it
-// judges from the telemetry; no onboard frame is sent.
+// AI Race Control: reviews player/rival contacts with Microsoft-Decision-1.1
+// (choice: who is responsible, score: severity). It judges from the telemetry
+// in text; no onboard frame is sent.
 
 const COOLDOWN_MS = 4000;
 const MIN_RESPONSIBILITY = 0.6;

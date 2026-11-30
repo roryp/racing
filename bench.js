@@ -1,4 +1,4 @@
-// Command-line speed test: different ways of asking Microsoft-Decision-1 (Foundry) the
+// Command-line speed test: different ways of asking Microsoft-Decision-1.1 (Foundry) the
 // same race situations with the same typed questions.
 //
 //   npm run bench                         1 batched call vs 3 parallel and 3 sequential single-question calls
