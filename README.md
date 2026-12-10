@@ -74,7 +74,7 @@ calls a minute.
 
 Tick **Rival swarm** on the start menu, open `/?swarm`, or press **T** mid-race, and the five rivals hunt you as a pack.
 
-![The race map the pack decision sees](docs/images/swarm-map.png)
+![A pack strike in LUNA GP: Microsoft-Decision-1.1 picks the box formation, the strike vote passes, the flanks squeeze you in, then the pack surges past on nitro](docs/images/pack-strike.webp)
 
 - **Find you.** Rivals behind you chase you down flat out in a slipstream train, with a catch-up boost: on normal they
   reach about 1.11 times your top speed, enough to catch you even while you draft. Rivals up to 400 m ahead may ease
@@ -100,6 +100,8 @@ Tick **Rival swarm** on the start menu, open `/?swarm`, or press **T** mid-race,
     8 s) and go into the next pack call.
 - **Safety rules:** a rival just ahead of you makes no late moves, the tail keeps 15 m back (you can brake harder than
   it can), and Race Control is told the job a rival was really doing.
+
+![The race map the pack decision sees](docs/images/swarm-map.png)
 
 A rival the swarm steers skips its own Decision-1.1 call. The map adds about 300 input tokens and about 110 ms to a pack
 call.
